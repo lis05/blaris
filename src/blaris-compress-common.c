@@ -164,11 +164,26 @@ static void pack_tokens(size_t input_len, uint8_t* output, size_t* output_len,
     uint32_t literals_end = literals_offset + (uint32_t)literals_len;
     uint32_t distances_offset = (literals_end + 3u) & ~3u;  // align to 4
 
+    // Write bit-packed distances and pad with 16 zero bytes.
+    size_t total_bits = 0;
+    for (size_t i = 0; i < distances_len; i++) {
+        total_bits += DISTANCE_BITS(distances[i]);
+    }
+    size_t distances_bytes = (total_bits + 7) >> 3;
+    size_t total_size = distances_offset + distances_bytes + 16;
+
     // Write header.
     write_u32_le(output + 0, metas_offset);
     write_u32_le(output + 4, controls_offset);
     write_u32_le(output + 8, literals_offset);
     write_u32_le(output + 12, distances_offset);
+    write_u32_le(output + 16, (uint32_t)input_len);
+    write_u32_le(output + 20, (uint32_t)total_size);
+    output[24] = (uint8_t)BLARIS_STREAM_OFFSET_SIZE;
+    output[25] = (uint8_t)BLARIS_DISTANCE_ALIGN_LOG;
+    output[26] = (uint8_t)BLARIS_CHECKPOINTS_SPREAD_LOG;
+    output[27] = 0xA5;
+    memset(output + 28, 0, 4);
 
     // Write controls and literals, zeroing alignment padding before distances.
     if (controls_len > 0) {
@@ -180,14 +195,6 @@ static void pack_tokens(size_t input_len, uint8_t* output, size_t* output_len,
     if (distances_offset > literals_end) {
         memset(output + literals_end, 0, distances_offset - literals_end);
     }
-
-    // Write bit-packed distances and pad with 16 zero bytes.
-    size_t total_bits = 0;
-    for (size_t i = 0; i < distances_len; i++) {
-        total_bits += DISTANCE_BITS(distances[i]);
-    }
-    size_t distances_bytes = (total_bits + 7) >> 3;
-    size_t total_size = distances_offset + distances_bytes + 16;
 
     memset(output + distances_offset, 0, distances_bytes + 16);
 

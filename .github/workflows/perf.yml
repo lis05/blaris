@@ -46,28 +46,14 @@ jobs:
         run: |
           python3 perf/perf.py --save /tmp/perf-new.json --markdown | tee /tmp/perf-new.md
 
-      - name: Compare against previous commit
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
+      - name: Compare against previous history baseline
         run: |
-          if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            BASE_SHA="$BEFORE_SHA"
-          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-            BASE_SHA="$(git rev-parse HEAD~1)"
+          BASE_JSON="$(ls -1 perf/history/*.json 2>/dev/null | sort -V | tail -n 2 | head -n 1)"
+          if [ -n "$BASE_JSON" ]; then
+            echo "Comparing against $BASE_JSON"
+            python3 perf/perf.py --compare "$BASE_JSON" /tmp/perf-new.json --markdown | tee /tmp/perf-diff.md
           else
-            BASE_SHA=""
-          fi
-
-          if [ -n "$BASE_SHA" ]; then
-            git worktree add --detach /tmp/blaris-prev "$BASE_SHA"
-            rm -rf /tmp/blaris-prev/perf
-            cp -a perf /tmp/blaris-prev/perf
-            rm -rf /tmp/blaris-prev/perf/build
-            python3 /tmp/blaris-prev/perf/perf.py --save /tmp/perf-prev.json >/dev/null
-            git worktree remove --force /tmp/blaris-prev
-            python3 perf/perf.py --compare /tmp/perf-prev.json /tmp/perf-new.json --markdown | tee /tmp/perf-diff.md
-          else
-            echo "No previous commit available for comparison."
+            echo "No history baseline available for comparison."
           fi
 
       - name: Publish job summary

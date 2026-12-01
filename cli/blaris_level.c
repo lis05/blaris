@@ -21,15 +21,15 @@ int cli_blaris_compress_static(const uint8_t *in, size_t in_len, uint8_t *out,
 
 int cli_blaris_decompress_static(const uint8_t *in, size_t in_len, uint32_t offset,
                                  uint8_t *out, uint32_t count) {
-    (void)in_len;
-    if (count == 0) {
-        return 0;
+    if (in_len > UINT32_MAX) {
+        return -1;
     }
     struct Decoder    dec;
     struct Checkpoint cp = {0};
-    blaris_init((const uint32_t *)in, &dec);
-    blaris_decompress(&dec, offset, out, count, &cp);
-    return 0;
+    if (blaris_init((const uint32_t *)in, (uint32_t)in_len, &dec) != 0) {
+        return -1;
+    }
+    return blaris_decompress(&dec, offset, out, count, &cp);
 }
 
 #else
@@ -65,15 +65,15 @@ int CLI_CAT(cli_blaris_compress_l, BLARIS_CLI_LEVEL)(const uint8_t *in, size_t i
 int CLI_CAT(cli_blaris_decompress_l, BLARIS_CLI_LEVEL)(const uint8_t *in, size_t in_len,
                                                        uint32_t offset, uint8_t *out,
                                                        uint32_t count) {
-    (void)in_len;
-    if (count == 0) {
-        return 0;
+    if (in_len > UINT32_MAX) {
+        return -1;
     }
     struct Decoder    dec;
     struct Checkpoint cp = {0};
-    blaris_init((const uint32_t *)in, &dec);
-    blaris_decompress(&dec, offset, out, count, &cp);
-    return 0;
+    if (blaris_init((const uint32_t *)in, (uint32_t)in_len, &dec) != 0) {
+        return -1;
+    }
+    return blaris_decompress(&dec, offset, out, count, &cp);
 }
 
 #endif

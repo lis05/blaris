@@ -44,6 +44,7 @@ RV_BASE_CFLAGS = [
 ]
 
 OPTS = ["-Os", "-O2", "-O3"]
+SAFE_MODES = [(1, ""), (0, " (unsafe)")]
 LEVELS = list(range(1, 10))
 SLICE_SIZES = [4, 32, 256]
 FULL_ITERS = 3
@@ -157,8 +158,8 @@ uncompressed_payload_size:
     return comp_size, obj_file
 
 
-def build_decoder(opt: str, level: int, offset_size: int):
-    out_dir = BUILD_DIR / "decoders" / f"{opt.lstrip('-')}_L{level}"
+def build_decoder(opt: str, safe_mode: int, level: int, offset_size: int):
+    out_dir = BUILD_DIR / "decoders" / f"{opt.lstrip('-')}_safe{safe_mode}_L{level}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     common = [
@@ -168,6 +169,7 @@ def build_decoder(opt: str, level: int, offset_size: int):
         f"-I{INCLUDE_DIR}",
         f"-DBLARIS_LEVEL={level}",
         f"-DBLARIS_STREAM_OFFSET_SIZE={offset_size}",
+        f"-DBLARIS_SAFE_MODE={safe_mode}",
     ]
     pure_o = out_dir / "pure.o"
     adapter_o = out_dir / "adapter.o"
@@ -180,6 +182,7 @@ def build_decoder(opt: str, level: int, offset_size: int):
 
 def link_and_run(
     opt: str,
+    safe_mode: int,
     level: int,
     dataset_name: str,
     harness_o: Path,
@@ -188,7 +191,7 @@ def link_and_run(
     expected_full_chk: int,
     expected_ra_chks: dict,
 ) -> dict:
-    run_dir = BUILD_DIR / "runs" / f"{opt.lstrip('-')}_L{level}"
+    run_dir = BUILD_DIR / "runs" / f"{opt.lstrip('-')}_safe{safe_mode}_L{level}"
     run_dir.mkdir(parents=True, exist_ok=True)
     elf_path = run_dir / f"{dataset_name}.elf"
 
@@ -214,7 +217,7 @@ def link_and_run(
     expected_lines = 3 + 2 * len(SLICE_SIZES)
     if len(lines) != expected_lines:
         raise RuntimeError(
-            f"Unexpected rv32emu output for {opt} L{level} {dataset_name}: got {len(lines)} lines"
+            f"Unexpected rv32emu output for {opt} safe={safe_mode} L{level} {dataset_name}: got {len(lines)} lines"
         )
 
     peak_stack = lines[0]
@@ -222,7 +225,7 @@ def link_and_run(
     full_chk = lines[2]
     if full_chk != expected_full_chk:
         raise RuntimeError(
-            f"Full-file checksum mismatch for {opt} L{level} {dataset_name}: "
+            f"Full-file checksum mismatch for {opt} safe={safe_mode} L{level} {dataset_name}: "
             f"got {full_chk:#x}, expected {expected_full_chk:#x}"
         )
 
@@ -232,7 +235,7 @@ def link_and_run(
         chk = lines[4 + 2 * idx]
         if chk != expected_ra_chks[s]:
             raise RuntimeError(
-                f"Random-access ({s} B) checksum mismatch for {opt} L{level} {dataset_name}: "
+                f"Random-access ({s} B) checksum mismatch for {opt} safe={safe_mode} L{level} {dataset_name}: "
                 f"got {chk:#x}, expected {expected_ra_chks[s]:#x}"
             )
         ra_cycles[str(s)] = cyc
@@ -254,6 +257,12 @@ def run_benchmark(offset_size: int, max_workers: int) -> dict:
         shutil.rmtree(BUILD_DIR)
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
 
+    opt_configs = [
+        (f"{opt}{suffix}", opt, safe_mode)
+        for opt in OPTS
+        for safe_mode, suffix in SAFE_MODES
+    ]
+
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         # 1. Build harness, host compressors, and compute expected checksums in parallel
         harness_fut = pool.submit(build_harness)
@@ -264,7 +273,7 @@ def run_benchmark(offset_size: int, max_workers: int) -> dict:
         comp_bins = {lvl: fut.result() for lvl, fut in comp_futs.items()}
         expected = {name: fut.result() for name, fut in chk_futs.items()}
 
-        # 2. Compress & pack payloads per (level, dataset) and build RV32IMC decoders per (opt, level)
+        # 2. Compress & pack payloads per (level, dataset) and build RV32IMC decoders per (opt_key, level)
         payload_futs = {
             (lvl, ds.name): pool.submit(
                 compress_and_pack, lvl, comp_bins[lvl], ds, expected[ds.name][0]
@@ -273,25 +282,26 @@ def run_benchmark(offset_size: int, max_workers: int) -> dict:
             for ds in datasets
         }
         decoder_futs = {
-            (opt, lvl): pool.submit(build_decoder, opt, lvl, offset_size)
-            for opt in OPTS
+            (opt_key, lvl): pool.submit(build_decoder, opt, safe_mode, lvl, offset_size)
+            for opt_key, opt, safe_mode in opt_configs
             for lvl in LEVELS
         }
 
         payloads = {k: fut.result() for k, fut in payload_futs.items()}
         decoders = {k: fut.result() for k, fut in decoder_futs.items()}
 
-        # 3. Link & run rv32emu for all (opt, level, dataset)
+        # 3. Link & run rv32emu for all (opt_key, level, dataset)
         run_futs = {}
-        for opt in OPTS:
+        for opt_key, opt, safe_mode in opt_configs:
             for lvl in LEVELS:
-                _, _, adapter_o = decoders[(opt, lvl)]
+                _, _, adapter_o = decoders[(opt_key, lvl)]
                 for ds in datasets:
                     _, payload_o = payloads[(lvl, ds.name)]
                     _, exp_full, exp_ra = expected[ds.name]
-                    run_futs[(opt, lvl, ds.name)] = pool.submit(
+                    run_futs[(opt_key, lvl, ds.name)] = pool.submit(
                         link_and_run,
                         opt,
+                        safe_mode,
                         lvl,
                         ds.name,
                         harness_o,
@@ -308,25 +318,25 @@ def run_benchmark(offset_size: int, max_workers: int) -> dict:
 
     summary = {}
     files = {}
-    for opt in OPTS:
-        summary[opt] = {}
-        files[opt] = {}
+    for opt_key, _, _ in opt_configs:
+        summary[opt_key] = {}
+        files[opt_key] = {}
         for lvl in LEVELS:
             lvl_key = f"L{lvl}"
-            pure_sizes, adapter_sizes, _ = decoders[(opt, lvl)]
+            pure_sizes, adapter_sizes, _ = decoders[(opt_key, lvl)]
             comp_total = sum(payloads[(lvl, ds.name)][0] for ds in datasets)
-            max_stack = max(raw_runs[(opt, lvl, ds.name)]["peak_stack"] for ds in datasets)
+            max_stack = max(raw_runs[(opt_key, lvl, ds.name)]["peak_stack"] for ds in datasets)
             static_ram = adapter_sizes["data"] + adapter_sizes["bss"]
             full_sum_total = sum(
-                raw_runs[(opt, lvl, ds.name)]["full_cycles_sum"] for ds in datasets
+                raw_runs[(opt_key, lvl, ds.name)]["full_cycles_sum"] for ds in datasets
             )
             ra_avg = {}
             for s in SLICE_SIZES:
                 sk = str(s)
-                ra_total = sum(raw_runs[(opt, lvl, ds.name)]["ra_cycles"][sk] for ds in datasets)
+                ra_total = sum(raw_runs[(opt_key, lvl, ds.name)]["ra_cycles"][sk] for ds in datasets)
                 ra_avg[sk] = ra_total / (RA_ITERS * len(datasets))
 
-            summary[opt][lvl_key] = {
+            summary[opt_key][lvl_key] = {
                 "raw_bytes": raw_total,
                 "comp_bytes": comp_total,
                 "ratio_pct": 100.0 * comp_total / raw_total,
@@ -341,11 +351,11 @@ def run_benchmark(offset_size: int, max_workers: int) -> dict:
                 "ra_cycles": ra_avg,
             }
 
-            files[opt][lvl_key] = {
+            files[opt_key][lvl_key] = {
                 ds.name: {
                     "raw_bytes": expected[ds.name][0],
                     "comp_bytes": payloads[(lvl, ds.name)][0],
-                    **raw_runs[(opt, lvl, ds.name)],
+                    **raw_runs[(opt_key, lvl, ds.name)],
                 }
                 for ds in datasets
             }
@@ -355,7 +365,7 @@ def run_benchmark(offset_size: int, max_workers: int) -> dict:
             "git_rev": get_git_rev(),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "offset_size": offset_size,
-            "opts": OPTS,
+            "opts": [opt_key for opt_key, _, _ in opt_configs],
             "levels": [f"L{lvl}" for lvl in LEVELS],
             "datasets": [ds.name for ds in datasets],
             "raw_bytes": raw_total,

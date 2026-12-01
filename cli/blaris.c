@@ -81,20 +81,10 @@ static uint32_t read_u32_le(const uint8_t *p) {
 }
 
 int cli_blaris_uncompressed_size(const uint8_t *in, size_t in_len, size_t *out_size) {
-    if (in_len < sizeof(struct Header)) {
+    if (in_len < sizeof(struct Header) || in[27] != 0xA5) {
         return -1;
     }
-    uint32_t controls_offset = read_u32_le(in + 4);
-    uint32_t literals_offset = read_u32_le(in + 8);
-    if (controls_offset > literals_offset || literals_offset > in_len) {
-        return -1;
-    }
-    size_t total = 0;
-    for (uint32_t i = controls_offset; i < literals_offset; i++) {
-        uint8_t c = in[i];
-        total += (c <= CONTROL_LITERAL_BOUND) ? TOKEN_LENGTHS[c] : TOKEN_LENGTHS[c >> 4];
-    }
-    *out_size = total;
+    *out_size = read_u32_le(in + 16);
     return 0;
 }
 

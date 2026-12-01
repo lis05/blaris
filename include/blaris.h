@@ -5,9 +5,10 @@
 #define BLARIS_H
 // The only include
 #include <stdint.h>
+
 #include "config.h"
 
-#define BLARIS_VERSION "v2.1.0"
+#define BLARIS_VERSION "v3.0.0"
 
 /* ============================ Configuration ============================ */
 /*
@@ -64,10 +65,23 @@
 
 /*
  * Distance threshold below which the decoder walks directly instead of switching
- * to a closer checkpoint.
+ * to a closer checkpoint. Don't change it.
  */
 #ifndef BLARIS_CLOSE_WALK_DISTANCE
 #    define BLARIS_CLOSE_WALK_DISTANCE 32
+#endif
+
+#if BLARIS_CLOSE_WALK_DISTANCE < 0 || BLARIS_CLOSE_WALK_DISTANCE > 255
+#    error "BLARIS_CLOSE_WALK_DISTANCE must be between 0 and 255"
+#endif
+
+/*
+ * Toggle safe mode. If enabled, blaris_init() will verify the structural integrity
+ * of the payload, making sure no blaris_decompress() call will cause an OOB read.
+ * Adds additional code, so disable for smaller Flash footprint.
+ */
+#ifndef BLARIS_SAFE_MODE
+#    define BLARIS_SAFE_MODE 1
 #endif
 
 /* ============================ End of configuration ============================ */
@@ -80,13 +94,21 @@
  * 1. Header
  * Header contains offsets in bytes to the checkpoint meta stream, control stream,
  * literal stream and distance stream within the compressed payload. All values are
- * 4-byte integers.
+ * 4-byte integers. Additionally, the header also contains all relevant compile-time
+ * parameters that were used during compression.
  *
- * Header layout:
- *     0x0              offset to checkpoint meta stream
- *     0x4              offset to controls stream
- *     0x8              offset to literals stream
- *     0xC              offset to distances stream
+ * Header layout (total size 32 bytes):
+ *     0x0              offset to checkpoint meta stream (4 bytes)
+ *     0x4              offset to controls stream (4 bytes)
+ *     0x8              offset to literals stream (4 bytes)
+ *     0xC              offset to distances stream (4 bytes)
+ *     0x10             size of the original payload (4 bytes)
+ *     0x14             size of the compressed payload (4 bytes)
+ *     0x18             BLARIS_STREAM_OFFSET_SIZE (1 byte)
+ *     0x19             BLARIS_DISTANCE_ALIGN_LOG (1 byte)
+ *     0x1A             BLARIS_CHECKPOINTS_SPREAD_LOG (1 byte)
+ *     0x1B             magic byte, must be 0xA5
+ *     0x1C             reserved (4 bytes)
  *
  * 2. Checkpoints
  * Checkpoints are stored as 2 separate streams:
@@ -133,23 +155,14 @@
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((unused))
 #endif
-static const uint8_t TOKEN_LENGTHS[16] = {
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 20, 24, 32
-};
+static const uint8_t TOKEN_LENGTHS[16] = {1, 2,  3,  4,  5,  6,  7,  8,
+                                          9, 10, 12, 14, 16, 20, 24, 32};
 
 /* length -> control */
 #ifdef BLARIS_COMPRESS
 static const uint8_t INVERTED_TOKEN_LENGTHS[33] = {
-    255, 0, 1, 2,
-    3, 4, 5, 6,
-    7, 8, 9, 255,
-    10, 255, 11, 255,
-    12, 255, 255, 255,
-    13, 255, 255, 255,
-    14, 255, 255, 255,
-    255, 255, 255, 255,
-    15
-};
+    255, 0,   1,   2,  3,   4,   5,   6,  7,   8,   9,   255, 10,  255, 11,  255, 12,
+    255, 255, 255, 13, 255, 255, 255, 14, 255, 255, 255, 255, 255, 255, 255, 15};
 #endif
 
 struct Header {
@@ -157,9 +170,16 @@ struct Header {
     uint32_t controls_offset;
     uint32_t literals_offset;
     uint32_t distances_offset;
+    uint32_t uncompressed_size;
+    uint32_t compressed_size;
+    uint8_t  stream_offset_size;
+    uint8_t  distance_align_log;
+    uint8_t  checkpoints_spread_log;
+    uint8_t  magic;
+    uint8_t  resv[4];
 };
 
-_Static_assert(sizeof(struct Header) == 16, "Header must have size 16");
+_Static_assert(sizeof(struct Header) == 32, "Header must have size 32");
 
 struct Decoder {
 #if BLARIS_CHECKPOINTS_SPREAD_LOG > 0
@@ -175,6 +195,9 @@ struct Decoder {
     const uint8_t*  controls_ptr;
     const uint8_t*  literals_ptr;
     const uint32_t* distances_ptr;
+#if BLARIS_SAFE_MODE
+    uint32_t uncompressed_size;
+#endif
 };
 
 struct Checkpoint {
@@ -187,8 +210,8 @@ struct Checkpoint {
 #define ILOG2(num) (8 * sizeof(uint32_t) - 1 - __builtin_clz((uint32_t)(num)))
 
 #define LITERALS_TO_CONTROL(count) (INVERTED_TOKEN_LENGTHS[count])
-#define MATCH_TO_CONTROL(length, distance)                  \
-    (ILOG2((distance) >> BLARIS_DISTANCE_ALIGN_LOG) +       \
+#define MATCH_TO_CONTROL(length, distance)            \
+    (ILOG2((distance) >> BLARIS_DISTANCE_ALIGN_LOG) + \
      ((INVERTED_TOKEN_LENGTHS[length]) << 4))
 
 #define CONTROL_LITERAL_BOUND 15
@@ -196,14 +219,17 @@ struct Checkpoint {
 #define CONTROL_TO_MATCH_LENGTH(c) (TOKEN_LENGTHS[(c) >> 4])
 #define CONTROL_TO_MATCH_DISTANCE_BITS(c) ((c) & 0xF)
 
-/* Initialize decoder.
+/*
+ * Initialize decoder. Returns 0 on success.
  *
  * data must be aligned to 4.
  */
-void blaris_init(const uint32_t* data, struct Decoder* dec);
+int blaris_init(const uint32_t* data, uint32_t len, struct Decoder* dec);
 
-/* Decompress a segment from the payload. */
-void blaris_decompress(const struct Decoder* dec, uint32_t offset, uint8_t* buffer,
+/*
+ * Decompress a segment from the payload. Returns 0 on success.
+ */
+int blaris_decompress(const struct Decoder* dec, uint32_t offset, uint8_t* buffer,
                        uint32_t count, struct Checkpoint* cp);
 #ifdef BLARIS_COMPRESS
 #    include <stddef.h>

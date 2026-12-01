@@ -150,7 +150,9 @@ void benchmark_entry(void) {
         sys_exit(2);
     }
 
-    decompressor_init(compressed_payload, comp_size);
+    if (decompressor_init(compressed_payload, comp_size) != 0) {
+        sys_exit(3);
+    }
 
     uintptr_t base_sp;
     __asm__ volatile("mv %0, sp" : "=r"(base_sp) :: "memory");
