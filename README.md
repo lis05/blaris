@@ -3,6 +3,9 @@
 **Windowless Random-Access LZSS for Constrained Microcontrollers**
 
 [![arXiv](https://img.shields.io/badge/arXiv-2611.22900-b31b1b.svg)](https://arxiv.org/abs/2611.22900)
+[![Codacy Badge](https://app.codacy.com/project/badge/Grade/bd581d22cb464dee9c7200ce536bd030)](https://app.codacy.com/gh/lis05/blaris/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
+[![CLI Tests](https://github.com/lis05/blaris/actions/workflows/cli.yml/badge.svg)](https://github.com/lis05/blaris/actions/workflows/cli.yml)
+[![RV32IMC Performance](https://github.com/lis05/blaris/actions/workflows/perf.yml/badge.svg)](https://github.com/lis05/blaris/actions/workflows/perf.yml)
 
 `blaris` is a windowless random-access LZSS decompressor designed for systems with very little
 Flash and RAM memory. Because it is windowless, it never allocates a buffer in RAM to
